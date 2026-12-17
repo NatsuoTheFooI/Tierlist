@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OP/ED tier list</title>
+<meta name="description" content="Rank anime openings and endings on tier lists, play them right on the page, and save your ratings with Discord login.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap toprow">
+    <h1>OP/ED tier list</h1>
+    <div id="acct" class="acct"></div>
+  </div>
+  <div class="wrap bar">
+    <select id="listSel" aria-label="Pick a tier list"></select>
+    <button id="newList">New list</button>
+    <button id="renameList">Rename</button>
+    <button id="importBtn">Import</button>
+    <button id="exportBtn">Export</button>
+    <button id="deleteList">Delete</button>
+  </div>
+  <nav class="wrap tabs" id="tabs">
+    <button data-v="tier" aria-pressed="true">Tier list</button>
+    <button data-v="blind" aria-pressed="false">Blind mode</button>
+    <button data-v="versus" aria-pressed="false">Versus</button>
+  </nav>
+</header>
+
+<main class="wrap">
+  <!-- TIER LIST VIEW -->
+  <section id="v-tier" class="view">
+    <div class="tools">
+      <div class="seg" id="filt">
+        <button data-f="all" aria-pressed="true">All</button>
+        <button data-f="OP" aria-pressed="false">Openings</button>
+        <button data-f="ED" aria-pressed="false">Endings</button>
+      </div>
+      <input id="search" type="search" placeholder="Search songs or anime">
+      <button id="undo">Undo</button>
+      <button id="findAll" hidden>Find videos</button>
+    </div>
+    <p class="hint">Tap a song, then tap a tier. On desktop you can drag. Double-click a thumbnail to play it. Videos come from <a href="https://animethemes.moe" target="_blank" rel="noopener">AnimeThemes</a>.</p>
+    <div id="board"></div>
+    <h2>Unranked</h2>
+    <div class="zone pool" id="pool" data-t=""></div>
+
+    <h2>Add songs</h2>
+    <form id="atForm" class="atsearch">
+      <input id="atQ" type="search" placeholder="Search AnimeThemes: song, anime or artist" aria-label="Search AnimeThemes">
+      <button type="submit" class="primary">Search</button>
+    </form>
+    <div id="atResults" class="atres"></div>
+
+    <details class="manual">
+      <summary>Add one by hand instead</summary>
+      <form id="addForm" class="songform">
+        <label>Song title<input name="title" required placeholder="Gurenge"></label>
+        <label>Anime<input name="anime" required placeholder="Demon Slayer"></label>
+        <label>Artist<input name="artist" placeholder="LiSA"></label>
+        <label>Type<select name="type"><option>OP</option><option>ED</option></select></label>
+        <label>Number<input name="num" inputmode="numeric" placeholder="1"></label>
+        <label class="wide">YouTube link (backup)<input name="url" placeholder="https://youtu.be/..."></label>
+        <button type="submit" class="primary">Add to unranked</button>
+      </form>
+    </details>
+  </section>
+
+  <!-- BLIND MODE -->
+  <section id="v-blind" class="view" hidden>
+    <h2>Blind mode</h2>
+    <p class="hint">A random unranked song plays with the video and title hidden. Rate it by ear, then see what it was.</p>
+    <div class="blindstage">
+      <video id="blindVideo" playsinline preload="auto"></video>
+      <div id="blindYT" class="yt" hidden><div></div></div>
+      <div id="blindCover" class="cover"><span>?</span><small id="blindCount"></small></div>
+    </div>
+    <div class="blindbtns" id="blindTiers"></div>
+    <div class="row2">
+      <button id="blindReveal">Reveal</button>
+      <button id="blindSkip">Skip</button>
+    </div>
+    <p id="blindMsg" class="msg"></p>
+  </section>
+
+  <!-- VERSUS MODE -->
+  <section id="v-versus" class="view" hidden>
+    <h2>Versus</h2>
+    <p class="hint">Pick the better song, again and again. Every pick updates a score. When you're happy, turn the scores into tiers.</p>
+    <div class="vs" id="vsPair"></div>
+    <div class="row2">
+      <button id="vsSkip">Skip pair</button>
+      <button id="vsApply" class="primary">Apply scores to tiers</button>
+    </div>
+    <h2>Current scores</h2>
+    <ol id="vsRank" class="vsrank"></ol>
+  </section>
+</main>
+
+<!-- floating player -->
+<aside id="dock" class="dock" hidden>
+  <div class="dockhead"><span id="dockTitle"></span><button id="dockClose" aria-label="Close player">✕</button></div>
+  <div class="dockvid">
+    <video id="dockVideo" controls playsinline preload="auto"></video>
+    <div id="dockYT" class="yt" hidden><div></div></div>
+  </div>
+</aside>
+
+<!-- selection sheet -->
+<div id="sheet" class="sheet">
+  <span id="selName"></span>
+  <button id="sEdit">Edit</button>
+  <button id="sPick">Pick video</button>
+  <button id="sUnrank">Unrank</button>
+  <button id="sDel">Remove</button>
+  <button id="sDone">Done</button>
+</div>
+
+<div id="tip" class="tip" role="tooltip"></div>
+<div id="toast" class="toast"></div>
+
+<dialog id="dlg">
+  <form method="dialog" id="dlgForm">
+    <h3 id="dlgTitle"></h3>
+    <div id="dlgBody"></div>
+    <div class="row2">
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button value="ok" class="primary" id="dlgOk">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="config.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script src="https://www.youtube.com/iframe_api"></script>
+<script src="app.js"></script>
+</body>
+</html>
