@@ -148,6 +148,7 @@ dialog::backdrop{background:rgba(0,0,0,.7)}
 dialog h3{font:400 22px "Dela Gothic One",sans-serif;margin:0 0 12px}
 #dlgBody{display:grid;gap:10px}
 .row2{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+.dlgbtns{flex-direction:row-reverse;justify-content:flex-end}
 
 
 /* dialogs: fields, menus, checkboxes */
@@ -260,4 +261,11 @@ input[type=checkbox],input[type=radio]{width:18px;height:18px;min-height:0;paddi
 .mcard{width:104px;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .mcard.cur{border-color:var(--red)}
 .mcard .thumb{font-size:14px}
+.mcard[draggable]{cursor:grab}
+.mcard.sel{outline:3px solid var(--ink);outline-offset:1px}
+.mrow.target{box-shadow:inset 0 0 0 2px var(--ink)}
+.mpool{background:transparent;border:1px dashed var(--line)}
+.mpool .mlab{color:var(--mute)}
+.mboard[data-mkey] .mlab{cursor:pointer}
+.mhint{margin:6px 0 8px}
 .mcard b{display:block;font-size:12px;padding:3px 6px 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

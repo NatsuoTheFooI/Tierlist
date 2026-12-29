@@ -61,7 +61,7 @@ To make yourself an admin: sign up on the site, then run this in the Supabase SQ
 insert into public.admins (user_id) select id from public.profiles where username = 'YOURNAME';
 ```
 
-Admins see a **Waiting for your approval** section on the Official lists tab.
+Admins see a **Waiting for your approval** section on the Official lists tab, and an **Edit** button on each official list. Edit opens the list in the builder, where you can rename it, add or remove songs, or change (or clear) who suggested it. Its category and number stay the same, because they decide its Discord channel. After you save, everyone's ranking of that list updates the next time they open the site: tiers they already gave stay, new songs show up unranked, and removed songs disappear.
 
 ## 5. Post to Discord (bot)
 

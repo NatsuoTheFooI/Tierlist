@@ -204,7 +204,11 @@ Deno.serve(async (req) => {
         return json({ error: "This list was just posted. Wait a minute before posting it again." }, 429);
       const st = party.state as { tiers: { n: string }[]; songs: (Song & { id: string })[] };
       const picks = (pl.picks ?? {}) as Record<string, string>;
-      list = { name: "", tiers: st.tiers ?? [], songs: (st.songs ?? []).map(s => ({ ...s, tier: picks[s.id] ?? "" })) };
+      // the player's order within tiers ("~order": "id,id,…"); songs not in it keep the list's order, after the rest
+      const order = new Map(String(picks["~order"] ?? "").split(",").filter(Boolean).map((id, i) => [id, i] as [string, number]));
+      const rank = (s: { id: string }, i: number) => order.get(s.id) ?? order.size + i;
+      const songs = (st.songs ?? []).map((s, i) => ({ s, k: rank(s, i) })).sort((a, b) => a.k - b.k).map(x => x.s);
+      list = { name: "", tiers: st.tiers ?? [], songs: songs.map(s => ({ ...s, tier: picks[s.id] ?? "" })) };
       templateId = party.template_id;
       who = (pl.user_id && await username(pl.user_id)) || String(pl.name).slice(0, 40);
       if (pl.user_id !== user.id) footer = `Ranked in ${me}'s party`;

@@ -161,6 +161,7 @@ async function loadCloud(){
   }
   store.lists = data.map(r => ({ ...r.data, id: r.id, name: r.name }));
   if (!store.lists.find(l => l.id === store.cur)) store.cur = store.lists[0].id;
+  syncToTemplates();   // the saved copy may be from before an admin edited its list
   saveLocal(); renderAll();
 }
 if (CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY && window.supabase) {
@@ -408,7 +409,7 @@ function mountInline(){
 function ask(title, body, okText = "OK"){
   return new Promise(res => {
     const d = $("#dlg"); $("#dlgTitle").textContent = title; $("#dlgBody").innerHTML = body; $("#dlgOk").textContent = okText;
-    $("#dlgOk").hidden = !okText;
+    $("#dlgOk").hidden = $("#dlgOk").disabled = !okText;   // disabled too, so Enter can't press a hidden OK
     d.returnValue = ""; d.showModal();
     d.querySelector("input:not([type=hidden]):not([type=checkbox]),textarea,select")?.focus();
     d.addEventListener("close", () => res(d.returnValue === "ok" ? new FormData($("#dlgForm")) : null), { once: true });
@@ -553,14 +554,42 @@ async function loadTemplates(){
     .order("num", { ascending: true, nullsFirst: false }).order("created_at", { ascending: true });
   if (error) { console.error(error); $("#tplOfficial").innerHTML = '<p class="hint">Couldn\'t load the official lists. Try again in a bit.</p>'; return; }
   templates = data; tplLoaded = true;
-  // keep list names and numbers in step with their official template
-  let changed = false;
-  store.lists.forEach(l => { const t = l.tpl && data.find(x => x.id === l.tpl.id && x.status === "official");
-    if (t && (l.tpl.num !== t.num || l.name !== t.name || kindOf(l.tpl) !== kindOf(t))) {
-      l.tpl.num = t.num; l.tpl.kind = kindOf(t); l.name = t.name; changed = true; commit(l.id); } });
-  if (changed && view === "tier") renderTier();
+  syncToTemplates();
   renderTemplates();
   if (view === "party" && !party) renderLobby();
+}
+// Keep rankings in step with their official list: name, number, and songs (after an admin edits it).
+function syncToTemplates(){
+  if (!tplLoaded) return;
+  let changed = false, checked = false;
+  store.lists.forEach(l => { const t = l.tpl && templates.find(x => x.id === l.tpl.id && x.status === "official"); if (!t) return;
+    let ch = false;
+    if (l.tpl.num !== t.num || l.name !== t.name || kindOf(l.tpl) !== kindOf(t)) { l.tpl.num = t.num; l.tpl.kind = kindOf(t); l.name = t.name; ch = true; }
+    const sig = songsSig(t.songs);   // a fingerprint of the list's songs, so rankings are only re-checked after an edit
+    if (l.tpl.sig !== sig) { if (mergeSongs(l, t.songs)) ch = true; l.tpl.sig = sig; checked = true; }
+    if (ch) { changed = true; commit(l.id); } });
+  if (changed) { sel = null; hist = []; if (view === "tier") renderTier(); }
+  if (changed || checked) saveLocal();
+}
+// The same song in two copies of a list: same AnimeThemes video, or else the same anime, OP/ED number and title.
+const songKey = s => `${norm(s.anime)}|${s.type}${s.num || ""}|${norm(s.title)}`;
+const sameSong = (a, b) => (atKey(a) && atKey(a) === atKey(b)) || songKey(a) === songKey(b);
+const songsSig = songs => { const str = JSON.stringify(songs.map(cleanSong)); let h = 0;
+  for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0; return h; };
+// Bring a ranking's songs in line with its official list: keep the tier of songs still in it,
+// add new ones unranked, drop removed ones. Returns true if anything changed.
+function mergeSongs(l, tplSongs){
+  const todo = [...tplSongs], next = [];
+  for (const s of l.songs) {   // keep the person's own order (it's their order within each tier)
+    const i = todo.findIndex(ts => sameSong(s, ts)); if (i < 0) continue;
+    const [ts] = todo.splice(i, 1);
+    next.push({ ...s, ...cleanSong(ts), at: ts.at || s.at, yt: ts.yt || s.yt });   // keep a video found for this song if the list has none
+  }
+  todo.forEach(ts => next.push(mkSong({ ...cleanSong(ts), id: uid() })));   // new songs, unranked
+  const same = next.length === l.songs.length &&
+    next.every((s, i) => s.id === l.songs[i].id && JSON.stringify(cleanSong(s)) === JSON.stringify(cleanSong(l.songs[i])));
+  l.songs = next;
+  return !same;
 }
 function tplArt(t){
   const covers = [...new Set(t.songs.map(s => s.at?.cover).filter(Boolean))].slice(0, 4);
@@ -588,7 +617,8 @@ function renderTemplates(){
   $("#tplOfficial").innerHTML = shown.length ? shown.map(t => {
     const mine = store.lists.find(l => l.tpl?.id === t.id), done = mine && mine.songs.length && mine.songs.every(isRankedIn(mine));
     return tplRow(t, `<button class="primary" data-rank="${esc(t.id)}">${mine ? (done ? "Open my ranking ✓" : "Continue ranking") : "Rank it"}</button>
-      <button data-party="${esc(t.id)}" title="Rank it together: one screen, everyone gets a tier for each song">Party</button>`);
+      <button data-party="${esc(t.id)}" title="Rank it together: one screen, everyone gets a tier for each song">Party</button>
+      ${isAdmin ? `<button data-edit="${esc(t.id)}" title="Admins: change its name, songs or who suggested it">Edit</button>` : ""}`);
   }).join("") : `<p class="hint">No ${esc(K.label.toLowerCase())} yet.${tplKind === "show" ? " Make the first one with the button above." : ""}</p>`;
   $("#syncBtn").hidden = !isAdmin;
   const pending = isAdmin ? templates.filter(t => t.status === "pending") : [];
@@ -617,9 +647,10 @@ async function submitTemplate(kind, name, songs){
   return true;
 }
 $("#v-lists").addEventListener("click", async e => {
-  const b = e.target.closest("[data-rank],[data-party],[data-approve],[data-reject],[data-del]"); if (!b) return;
-  const id = b.dataset.rank || b.dataset.party || b.dataset.approve || b.dataset.reject || b.dataset.del, t = templates.find(x => x.id === id); if (!t) return;
+  const b = e.target.closest("[data-rank],[data-party],[data-edit],[data-approve],[data-reject],[data-del]"); if (!b) return;
+  const id = b.dataset.rank || b.dataset.party || b.dataset.edit || b.dataset.approve || b.dataset.reject || b.dataset.del, t = templates.find(x => x.id === id); if (!t) return;
   if (b.dataset.rank) return rankTemplate(t);
+  if (b.dataset.edit) return startEdit(t);
   if (b.dataset.party) return hostParty(t);
   if (b.dataset.del) {
     if (!await ask("Delete this suggestion?", `<p>“${esc(t.name)}” will be gone.</p>`, "Delete")) return;
@@ -667,8 +698,13 @@ const emptyDraft = k => k === "show" ? { name: "", slug: "", groups: [] } : { na
 drafts = { kind: "op", op: emptyDraft("op"), ed: emptyDraft("ed"), show: emptyDraft("show"), ...(drafts || {}) };
 if (!KINDS[drafts.kind]) drafts.kind = "op";
 const saveDrafts = () => { try { localStorage.setItem(DKEY, JSON.stringify(drafts)); } catch(e) {} };
-const D = () => drafts[drafts.kind];
-const draftSongs = () => drafts.kind === "show" ? D().groups.flatMap(g => g.rows.filter(r => r.on).map(r => r.s)) : D().songs;
+// drafts.edit = { id, kind, num, name, by, songs } while an admin edits an official list (any kind is a plain song list then)
+const editing = () => !!drafts.edit;
+const bMode = () => editing() ? "edit" : drafts.kind;   // "op" | "ed" | "show" | "edit"
+const D = () => drafts.edit || drafts[drafts.kind];
+const draftSongs = () => bMode() === "show" ? D().groups.flatMap(g => g.rows.filter(r => r.on).map(r => r.s)) : D().songs;
+// which song types the search shows: openings, endings, or both (when editing a show list)
+const bWant = () => { const k = editing() ? drafts.edit.kind : drafts.kind; return k === "ed" ? ["ED"] : k === "show" ? ["OP", "ED"] : ["OP"]; };
 let bRes = { kind: "", themes: [], shows: [] };
 const B_HINT = {
   op: "Search AnimeThemes and add openings. When it's ready, suggest it as an official opening list or just rank it yourself.",
@@ -676,10 +712,18 @@ const B_HINT = {
   show: "Search for a show and pick it. You get every opening and ending from all its seasons. Movies, OVAs, specials, spin-offs, alternate versions and repeats start unticked.",
 };
 function renderBuilder(){
-  const k = drafts.kind, d = D();
+  const k = bMode(), d = D(), ed = drafts.edit;
   document.querySelectorAll("#bKinds button").forEach(b => b.setAttribute("aria-pressed", b.dataset.kind === k));
-  $("#bHint").textContent = B_HINT[k];
-  $("#bQ").placeholder = k === "show" ? "Show name, like Attack on Titan" : `Search ${k === "ed" ? "endings" : "openings"}: song, anime or artist`;
+  $("#bKinds").hidden = !!ed;
+  $("#bTitle").textContent = ed ? `Editing ${KINDS[ed.kind].one} #${ed.num}` : "Create a list";
+  $("#bHint").textContent = ed
+    ? "Add or remove songs, rename it, or change who suggested it. Saving changes it for everyone: rankings keep the tiers people already gave, added songs show up unranked and removed songs disappear."
+    : B_HINT[k];
+  $("#bByWrap").hidden = !ed; $("#bMine").hidden = !!ed;
+  $("#bClear").textContent = ed ? "Stop editing" : "Clear";
+  if (ed && document.activeElement !== $("#bBy")) $("#bBy").value = ed.by;
+  const want = bWant(), what = want.length > 1 ? "openings and endings" : want[0] === "ED" ? "endings" : "openings";
+  $("#bQ").placeholder = k === "show" ? "Show name, like Attack on Titan" : `Search ${what}: song, anime or artist`;
   if (document.activeElement !== $("#bName")) $("#bName").value = d.name;
   $("#bName").placeholder = k === "show" ? "Picked show's name" : k === "ed" ? "Ending Tierlist 3" : "Tierlist 37";
   if (k === "show") {
@@ -699,12 +743,12 @@ function renderBuilder(){
 function renderBCount(){
   const n = draftSongs().length;
   $("#bCount").textContent = plural(n, "song");
-  $("#bSuggest").textContent = isAdmin ? "Add as official list" : "Suggest as official list";
+  $("#bSuggest").textContent = editing() ? "Save changes" : isAdmin ? "Add as official list" : "Suggest as official list";
   $("#bSuggest").disabled = $("#bMine").disabled = n < 2;
 }
 function renderBRes(){
-  if (bRes.kind !== drafts.kind) { $("#bRes").innerHTML = ""; return; }
-  if (drafts.kind === "show") {
+  if (bRes.kind !== bMode()) { $("#bRes").innerHTML = ""; return; }
+  if (bMode() === "show") {
     $("#bRes").innerHTML = bRes.shows.length ? bRes.shows.map((a, i) => `<button type="button" class="showhit${a.slug === D().slug ? " on" : ""}" data-show="${i}">
       <img src="${esc(a.images?.nodes?.[0]?.link || "")}" alt="" loading="lazy">
       <span><b>${esc(aName(a))}</b><small>${esc([a.title.english && a.title.english !== a.title.romaji ? a.title.romaji : "", (a.format || "").replace("_", " "), a.year].filter(Boolean).join(" · "))}</small></span></button>`).join("")
@@ -714,7 +758,7 @@ function renderBRes(){
   const have = new Set(D().songs.map(atKey));
   $("#bRes").innerHTML = bRes.themes.length ? bRes.themes.map((t, i) => atRow(t, i, have.has(t.anime.slug + "/" + t.slug)
     ? '<button type="button" disabled>Added</button>' : `<button type="button" class="primary" data-add="${i}">Add</button>`)).join("")
-    : `<p class="hint">No ${drafts.kind === "ed" ? "endings" : "openings"} found. Try the anime's Japanese name, or the artist.</p>`;
+    : `<p class="hint">No ${bWant().length > 1 ? "songs" : bWant()[0] === "ED" ? "endings" : "openings"} found. Try the anime's Japanese name, or the artist.</p>`;
 }
 function atRow(t, i, action){
   const at = atFrom(t), s = { anime: aName(t.anime), at }, artist = tArtist(t);
@@ -722,14 +766,15 @@ function atRow(t, i, action){
     <div class="meta"><b>${esc(tTitle(t))}</b><small><span class="tag ${tType(t)}">${tType(t)}${esc(tNum(t))}</span>${esc(aName(t.anime))}${artist ? " · " + esc(artist) : ""}</small></div>
     <button type="button" class="atplay" data-prev="${i}" aria-label="Preview">${ICON_PLAY}</button>${action}</div>`;
 }
-$("#bKinds").onclick = e => { const b = e.target.closest("button[data-kind]"); if (!b) return; drafts.kind = b.dataset.kind; saveDrafts(); renderBuilder(); $("#bQ").focus(); };
+$("#bKinds").onclick = e => { const b = e.target.closest("button[data-kind]"); if (!b || editing()) return; drafts.kind = b.dataset.kind; saveDrafts(); renderBuilder(); $("#bQ").focus(); };
 $("#bName").oninput = e => { D().name = e.target.value; saveDrafts(); };
+$("#bBy").oninput = e => { if (drafts.edit) { drafts.edit.by = e.target.value; saveDrafts(); } };
 $("#bForm").onsubmit = async e => {
-  e.preventDefault(); const q = $("#bQ").value.trim(), kind = drafts.kind; if (!q) return;
+  e.preventDefault(); const q = $("#bQ").value.trim(), kind = bMode(); if (!q) return;
   $("#bRes").innerHTML = '<p class="hint">Searching…</p>';
   try {
     if (kind === "show") bRes = { kind, themes: [], shows: (await atQuery(`query($q:String!){ search(search:$q, first:10){ anime { ...A year season format } } }`, { q })).search.anime };
-    else { const want = kind === "ed" ? "ED" : "OP"; bRes = { kind, shows: [], themes: (await freeSearch(q)).filter(t => tType(t) === want) }; }
+    else { const want = bWant(); bRes = { kind, shows: [], themes: (await freeSearch(q)).filter(t => want.includes(tType(t))) }; }
     renderBRes();
   } catch(err) { console.error(err); $("#bRes").innerHTML = '<p class="hint">Couldn\'t reach AnimeThemes. Try again in a bit.</p>'; }
 };
@@ -752,6 +797,7 @@ $("#bSuggest").onclick = async () => {
   const songs = draftSongs(), name = draftName(), kind = drafts.kind;
   if (songs.length < 2) return toast("Add at least 2 songs");
   if (!name) { $("#bName").focus(); return toast("Give it a name first"); }
+  if (editing()) return saveEdit();
   if (!await needAccount("suggest a list")) return;
   if (!await submitTemplate(kind, name, songs)) return;
   drafts[kind] = emptyDraft(kind); saveDrafts(); bRes = { kind: "", themes: [], shows: [] };
@@ -764,10 +810,41 @@ $("#bMine").onclick = () => {
   toast("Made it. The draft is still in “Create a list” if you want to suggest it later.");
 };
 $("#bClear").onclick = async () => {
+  if (editing()) {
+    if (!await ask("Stop editing?", `<p>Changes you haven't saved to “${esc(drafts.edit.name)}” will be lost.</p>`, "Stop editing")) return;
+    return endEdit();
+  }
   if (!draftSongs().length && !draftName()) return;
   if (!await ask("Clear this draft?", `<p>The name and all ${plural(draftSongs().length, "song")} will be removed.</p>`, "Clear")) return;
   drafts[drafts.kind] = emptyDraft(drafts.kind); saveDrafts(); renderBuilder();
 };
+
+// Admins: edit an official list in the builder. Its kind and number stay the same (they decide its Discord channel).
+async function startEdit(t){
+  if (drafts.edit && drafts.edit.id !== t.id &&
+      !await ask("Switch lists?", `<p>You're still editing “${esc(drafts.edit.name)}”. Unsaved changes to it will be lost.</p>`, "Edit this one")) return;
+  if (drafts.edit?.id !== t.id)
+    drafts.edit = { id: t.id, kind: kindOf(t), num: t.num, name: t.name, by: t.created_by_name || "", songs: t.songs.map(cleanSong) };
+  bRes = { kind: "", themes: [], shows: [] }; $("#bQ").value = "";
+  saveDrafts(); setView("create");
+}
+function endEdit(){
+  drafts.edit = null; bRes = { kind: "", themes: [], shows: [] }; saveDrafts();
+  setView("lists");
+}
+async function saveEdit(){
+  const e = drafts.edit, songs = draftSongs().map(cleanSong), name = draftName(), by = $("#bBy").value.trim();
+  const old = templates.find(x => x.id === e.id);
+  const added = old ? songs.filter(s => !old.songs.some(o => sameSong(o, s))).length : 0;
+  const removed = old ? old.songs.filter(o => !songs.some(s => sameSong(o, s))).length : 0;
+  if (!await ask(`Save “${name}”?`, `
+    <p>${[added && `${plural(added, "song")} added`, removed && `${plural(removed, "song")} removed`, old && old.name !== name && `renamed from “${esc(old.name)}”`].filter(Boolean).join(", ") || "Saving your changes"}.</p>
+    <p class="hint">Everyone's ranking of this list updates the next time they open the site. Tiers they already gave stay put.</p>`, "Save")) return;
+  const { error } = await sb.from("templates").update({ name, songs, created_by_name: by || null }).eq("id", e.id);
+  if (error) { console.error(error); return toast("Couldn't save it. Are you still logged in as an admin?"); }
+  toast("Saved");
+  tplKind = e.kind; endEdit(); loadTemplates();
+}
 
 // Show lists: get every opening and ending from all of a show's seasons.
 const SEASON_ORDER = { WINTER: 0, SPRING: 1, SUMMER: 2, FALL: 3 };
@@ -949,7 +1026,15 @@ const pName = p => (p.user_id && party.names.get(p.user_id)) || p.name;
 const pPlayers = () => [...party.players].sort((a, b) => a.pos - b.pos || String(a.joined_at).localeCompare(String(b.joined_at)));
 const pickOf = (p, s) => p.picks?.[s.id] || "";
 const partyErr = e => /PGRST205|42P01/.test(e?.code || "") ? "Party mode needs the database update: run supabase.sql again in the SQL Editor." : "Something went wrong with the party. Try again.";
-const playerSongs = p => pState().songs.map(s => ({ ...s, tier: pickOf(p, s) }));
+// Each player's order of songs within their tiers is kept next to their picks, as "id,id,id" under this key.
+// Songs not in it (picked since the last reorder) go after the ordered ones, so a new pick lands at the end of its tier.
+const ORD = "~order";
+const pOrder = p => String(p.picks?.[ORD] || "").split(",").filter(Boolean);
+const playerSongs = p => {
+  const at = new Map(pOrder(p).map((id, i) => [id, i])), n = at.size;
+  return pState().songs.map((s, i) => [at.has(s.id) ? at.get(s.id) : n + i, { ...s, tier: pickOf(p, s) }])
+    .sort((a, b) => a[0] - b[0]).map(x => x[1]);
+};
 function groupSongs(){
   const st = pState(), idx = Object.fromEntries(st.tiers.map((t, i) => [t.n, i]));
   return st.songs.map(s => {
@@ -1063,14 +1148,37 @@ function closeParty(forget = true){
 function partyEnded(){ toast("The party has ended"); closeParty(); renderParty(); }
 
 // Give a player a tier for a song. Clicking the tier they already have takes it away.
-async function setPick(key, songId, tier){
+function setPick(key, songId, tier){
   const p = party.players.find(x => x.key === key); if (!p) return;
-  const t = (p.picks || {})[songId] === tier ? "" : tier;
-  p.picks = { ...(p.picks || {}) }; if (t) p.picks[songId] = t; else delete p.picks[songId];
+  const t = (p.picks || {})[songId] === tier ? "" : tier, changes = { [songId]: t }, ord = pOrder(p);
+  // once the board has been rearranged, each new pick goes on the end of the order, so it lands at the end of its tier
+  if (ord.length) changes[ORD] = [...ord.filter(id => id !== songId), ...(t ? [songId] : [])].join(",");
+  return writePicks(key, changes);
+}
+// Move a song on a player's board: into a tier ("" = unranked), before another song or else to the end of that tier.
+function moveInParty(key, songId, tier, beforeId){
+  const p = party.players.find(x => x.key === key); if (!p) return;
+  const songs = playerSongs(p), moving = songs.find(s => s.id === songId); if (!moving) return;
+  const rest = songs.filter(s => s.id !== songId);
+  let i = beforeId ? rest.findIndex(s => s.id === beforeId) : -1;
+  if (i < 0) { const last = rest.map(s => s.tier).lastIndexOf(tier); i = last < 0 ? rest.length : last + 1; }
+  rest.splice(i, 0, moving);
+  // only ranked songs get a place in the order, so a song picked later still lands at the end of its tier
+  const changes = { [ORD]: rest.filter(s => s.id === songId ? tier : s.tier).map(s => s.id).join(",") };
+  if (pickOf(p, moving) !== tier) changes[songId] = tier;
+  return writePicks(key, changes);
+}
+// Save some of a player's picks (song id -> tier, "" removes it). Shows the change straight away,
+// then saves each one without overwriting picks someone else makes at the same moment.
+async function writePicks(key, changes){
+  const p = party.players.find(x => x.key === key); if (!p) return;
+  p.picks = { ...(p.picks || {}) };
+  Object.entries(changes).forEach(([s, t]) => { if (t) p.picks[s] = t; else delete p.picks[s]; });
   renderParty();
   const live = party;
   live.pending.set(key, (live.pending.get(key) || 0) + 1);
-  const { error } = await sb.rpc("party_pick", { p: live.row.id, k: key, s: songId, t });
+  let error = null;
+  for (const [s, t] of Object.entries(changes)) error = (await sb.rpc("party_pick", { p: live.row.id, k: key, s, t })).error || error;
   const left = live.pending.get(key) - 1; left ? live.pending.set(key, left) : live.pending.delete(key);
   if (error) { console.error(error); toast("Couldn't save that pick"); }
   if (!left && party === live) {   // catch up on anything that changed while we were saving
@@ -1155,7 +1263,7 @@ async function postParty(){
 async function savePartyToMine(){
   const p = party.players.find(x => x.user_id === user?.id); if (!p) return;
   const st = pState(), tid = party.row.template_id;
-  const songs = st.songs.map(s => mkSong({ ...cleanSong(s), tier: pickOf(p, s) }));
+  const songs = playerSongs(p).map(s => mkSong({ ...cleanSong(s), tier: s.tier }));
   let l = tid && store.lists.find(x => x.tpl?.id === tid);
   if (l) {
     if (!await ask("Replace your ranking?", `<p>You already have a ranking of “${esc(l.name)}”. Your party picks replace it.</p>`, "Replace")) return;
@@ -1207,26 +1315,76 @@ function renderParty(){
     </div>`;
   }).join("") + (host ? '<button class="padd" data-pact="add">+ Add player</button>' : "");
 
-  // everyone's boards so far, plus the group average
+  renderBoards();
+}
+// Everyone's boards so far, plus the group average. Your own board (or anyone's, for the host) can be rearranged:
+// drag a song, or tap it and then tap where it goes.
+function renderBoards(){
+  if (pDrag) { pDrag.later = true; return; }   // don't redraw under a song being dragged
+  const st = pState(), s = pSong(), players = pPlayers(), host = party.isHost;
   const tabs = [...players.map(p => [p.key, pName(p)]), ["group", "Group average"]];
   if (!tabs.some(t => t[0] === party.tab)) party.tab = (players.find(p => p.user_id === user?.id) || players[0])?.key || "group";
   const tp = party.players.find(p => p.key === party.tab);
   const me = party.players.find(p => p.user_id === user?.id);
-  const canPost = host || !!me;
+  const canPost = host || !!me, canEdit = !!tp && (host || tp.user_id === user?.id);
+  if (party.pick && (!canEdit || party.pick.key !== tp.key)) party.pick = null;
   $("#pBoards").innerHTML = `
     <div class="pbhead"><h2>Boards</h2><div class="pbbtns">
       ${me ? '<button data-pact="save">Save mine to My rankings</button>' : ""}
       ${canPost && st.num != null ? `<button class="discord" data-pact="post">${host ? "Post to Discord" : "Post mine to Discord"}</button>` : ""}</div></div>
     <div class="seg ptabs">${tabs.map(([k, label]) => `<button data-ptab="${esc(k)}" aria-pressed="${k === party.tab}">${esc(label)}</button>`).join("")}</div>
-    ${miniBoard(st.tiers, tp ? playerSongs(tp) : groupSongs(), s?.id)}`;
+    ${canEdit ? `<p class="hint mhint">${party.pick ? "Now tap the song it goes before, or a tier's letter to put it at the end of that tier." : "Drag songs to reorder them, or tap a song and then tap where it goes."}</p>` : ""}
+    ${miniBoard(st.tiers, tp ? playerSongs(tp) : groupSongs(), s?.id, canEdit ? tp.key : null)}`;
 }
-const mcard = (s, cur) => `<div class="mcard${s.id === cur ? " cur" : ""}" title="${esc(s.title)} (${esc(s.anime)} ${esc(s.type)}${esc(s.num)})">${thumb(s)}<b>${esc(s.title)}</b></div>`;
-function miniBoard(tiers, songs, cur){
-  const left = songs.filter(s => !s.tier || !tiers.some(t => t.n === s.tier)).length;
-  return `<div class="mboard">${tiers.map(t => `<div class="mrow"><div class="mlab" style="background:${esc(t.c)}">${esc(t.n)}</div>
-    <div class="mzone">${songs.filter(s => s.tier === t.n).map(s => mcard(s, cur)).join("")}</div></div>`).join("")}</div>
-    ${left ? `<p class="hint">${plural(left, "song")} not ranked yet.</p>` : ""}`;
+const mcard = (s, cur, edit) => `<div class="mcard${s.id === cur ? " cur" : ""}${party?.pick?.id === s.id ? " sel" : ""}"${edit ? ` draggable="true" data-mid="${esc(s.id)}" role="button" tabindex="0"` : ""} title="${esc(s.title)} (${esc(s.anime)} ${esc(s.type)}${esc(s.num)})">${thumb(s)}<b>${esc(s.title)}</b></div>`;
+// editKey: the player whose board this is, when you may rearrange it
+function miniBoard(tiers, songs, cur, editKey){
+  const unranked = songs.filter(s => !s.tier || !tiers.some(t => t.n === s.tier));
+  // songs already played but not ranked can be dragged in from below (later ones stay hidden, no spoilers)
+  const played = editKey ? unranked.filter(s => pState().songs.findIndex(x => x.id === s.id) <= pState().cur) : [];
+  const later = unranked.length - played.length;
+  const e = !!editKey, mt = t => e ? ` data-mt="${esc(t)}"` : "";
+  return `<div class="mboard"${e ? ` data-mkey="${esc(editKey)}"` : ""}>${tiers.map(t => `<div class="mrow"${mt(t.n)}><div class="mlab" style="background:${esc(t.c)}">${esc(t.n)}</div>
+    <div class="mzone">${songs.filter(s => s.tier === t.n).map(s => mcard(s, cur, e)).join("")}</div></div>`).join("")}
+    ${played.length ? `<div class="mrow mpool"${mt("")}><div class="mlab">?</div><div class="mzone">${played.map(s => mcard(s, cur, e)).join("")}</div></div>` : ""}</div>
+    ${(e ? later : unranked.length) ? `<p class="hint">${plural(e ? later : unranked.length, "song")} not ranked yet.</p>` : ""}`;
 }
+let pDrag = null;   // { key, id, later } while a song on a party board is being dragged
+const mTargets = () => document.querySelectorAll("#pBoards .target").forEach(x => x.classList.remove("target"));
+$("#pBoards").addEventListener("dragstart", e => {
+  const c = e.target.closest(".mcard[data-mid]"), b = c?.closest("[data-mkey]"); if (!b) return;
+  pDrag = { key: b.dataset.mkey, id: c.dataset.mid, later: false }; party.pick = null;
+  e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", c.dataset.mid);
+});
+$("#pBoards").addEventListener("dragover", e => {
+  const r = e.target.closest("[data-mt]"); if (!pDrag || !r) return;
+  e.preventDefault(); mTargets(); r.classList.add("target");
+});
+$("#pBoards").addEventListener("drop", e => {
+  const r = e.target.closest("[data-mt]"); if (!pDrag || !r) return;
+  e.preventDefault();
+  const c = e.target.closest(".mcard[data-mid]"), d = pDrag; pDrag = null; mTargets();
+  if (party) moveInParty(d.key, d.id, r.dataset.mt, c && c.dataset.mid !== d.id ? c.dataset.mid : null);
+});
+$("#pBoards").addEventListener("dragend", () => {
+  const d = pDrag; pDrag = null; mTargets();
+  if (d?.later && party) renderBoards();
+});
+// tap a song, then tap the song it goes before or a tier's letter
+$("#pBoards").addEventListener("click", e => {
+  const b = e.target.closest("[data-mkey]"); if (!b || !party) return;
+  const c = e.target.closest(".mcard[data-mid]"), lab = e.target.closest(".mlab"), row = e.target.closest("[data-mt]");
+  const pick = party.pick;
+  if (c && (!pick || pick.id === c.dataset.mid)) { party.pick = pick ? null : { key: b.dataset.mkey, id: c.dataset.mid }; return renderBoards(); }
+  if (!pick) return;
+  party.pick = null;
+  if (c) return moveInParty(pick.key, pick.id, row.dataset.mt, c.dataset.mid);
+  if (lab || row) return moveInParty(pick.key, pick.id, row.dataset.mt, null);
+  renderBoards();
+});
+$("#pBoards").addEventListener("keydown", e => {   // keyboard: Enter or Space acts like a tap
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches(".mcard[data-mid]")) { e.preventDefault(); e.target.click(); }
+});
 async function renderLobby(){
   const box = $("#pLobby");
   const intro = `<h2>Party mode</h2><p class="hint lobbyintro">Rank an official list together. The host's screen plays each song (share it on Discord), and everyone gets a tier for it. The host can click tiers for everyone, or friends can join with the party code and click their own. At the end, everyone's list posts to Discord under their name.</p>`;

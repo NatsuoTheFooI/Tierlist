@@ -97,7 +97,7 @@
   <!-- CREATE A LIST -->
   <section id="v-create" class="view" hidden>
     <div class="tplhead">
-      <h2>Create a list</h2>
+      <h2 id="bTitle">Create a list</h2>
       <div class="seg" id="bKinds">
         <button data-kind="op" aria-pressed="true">Opening list</button>
         <button data-kind="ed" aria-pressed="false">Ending list</button>
@@ -115,6 +115,7 @@
       </div>
       <div class="bright">
         <label class="bname">List name<input id="bName" maxlength="80"></label>
+        <label class="bname" id="bByWrap" hidden>Suggested by <small class="hint">(leave empty to hide it)</small><input id="bBy" maxlength="40"></label>
         <div class="bcount"><b id="bCount">0 songs</b></div>
         <div id="bSongs" class="bsongs"></div>
         <div class="row2">
@@ -158,9 +159,10 @@
   <form method="dialog" id="dlgForm">
     <h3 id="dlgTitle"></h3>
     <div id="dlgBody"></div>
-    <div class="row2">
-      <button value="cancel" formnovalidate>Cancel</button>
+    <div class="row2 dlgbtns">
+      <!-- OK comes first so pressing Enter presses it (CSS shows Cancel on the left) -->
       <button value="ok" class="primary" id="dlgOk">OK</button>
+      <button value="cancel" formnovalidate>Cancel</button>
     </div>
   </form>
 </dialog>
